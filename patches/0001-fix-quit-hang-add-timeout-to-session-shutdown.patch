@@ -1,0 +1,61 @@
+From: nafigator <nafigator@users.noreply.github.com>
+Subject: [PATCH] fix: add timeout to session shutdown to prevent deadlock on quit
+
+The main thread blocks indefinitely on `closed_future.wait()` in
+`tr_sessionClose()`. While a deadline is passed to the session thread's
+shutdown phases (closeImplPart1/Part2), if the session thread itself is
+stuck in a blocking kernel call — e.g., `connect()` on macOS when ECN
+is enabled and peers don't support it — the future is never fulfilled.
+
+This causes Transmission to hang on quit, sometimes requiring
+`kill -9` or even becoming unkillable when the thread is in
+uninterruptible disk/network sleep (`__connect` / `lck_mtx_sleep`).
+
+Observed on macOS Tahoe 26.x with Transmission 4.1.1 when:
+- Downloading to external USB/Thunderbolt drives (disk I/O blocks)
+- ECN enabled (default in Tahoe) causing TCP connect hangs
+- Multiple peers with simultaneous connect() calls
+
+Fix: Replace `closed_future.wait()` with `closed_future.wait_for()`
+using the caller's timeout plus a 5-second grace period. If the
+session thread doesn't complete within this window, log a warning
+and proceed with cleanup rather than hanging forever.
+
+Fixes: https://github.com/transmission/transmission/issues/7642
+Ref: https://github.com/transmission/transmission/issues/7784
+Ref: https://github.com/transmission/transmission/issues/4759
+Ref: https://github.com/transmission/transmission/issues/6654
+---
+ libtransmission/session.cc | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/libtransmission/session.cc b/libtransmission/session.cc
+index abcdef1..1234567 100644
+--- a/libtransmission/session.cc
++++ b/libtransmission/session.cc
+@@ -1465,6 +1465,8 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+ {
+     TR_ASSERT(session != nullptr);
+     TR_ASSERT(!session->am_in_session_thread());
++
++    using namespace std::chrono_literals;
+
+     tr_logAddInfo(
+         fmt::format(fmt::runtime(_("Transmission version {version} shutting down")), fmt::arg("version", LONG_VERSION_STRING)));
+@@ -1476,7 +1478,15 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+     session->run_in_session_thread([&closed_promise, deadline, session]()
+                                    { session->closeImplPart1(&closed_promise, deadline); });
+
+-    closed_future.wait();
++    // Use wait_for() instead of wait() to prevent the main thread from
++    // blocking indefinitely when the session thread is stuck in a kernel
++    // call (e.g., connect() on macOS with ECN-incompatible peers or
++    // uninterruptible I/O on external drives).
++    auto const wait_limit = std::chrono::milliseconds{ static_cast<int64_t>(timeout_secs * 1000.0) } + 5s;
++    if (closed_future.wait_for(wait_limit) == std::future_status::timeout)
++    {
++        tr_logAddWarn(fmt::format("Session shutdown timed out after {:.0f}s; forcing cleanup", timeout_secs + 5.0));
++    }
+
+     delete session;
+ }
