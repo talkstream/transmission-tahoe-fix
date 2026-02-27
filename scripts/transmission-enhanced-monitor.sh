@@ -78,7 +78,7 @@ monitor_network() {
     local tcp_est=0 tcp_listen=0 tcp_closing=0 udp=0 peer_ips=0
 
     local lsof_out
-    lsof_out=$(lsof -i -n -P -p "$pid" 2>/dev/null)
+    lsof_out=$(lsof -a -i -n -P -p "$pid" 2>/dev/null)
 
     tcp_est=$(echo "$lsof_out" | grep -c "ESTABLISHED" 2>/dev/null || true)
     tcp_listen=$(echo "$lsof_out" | grep -c "LISTEN" 2>/dev/null || true)
@@ -86,25 +86,43 @@ monitor_network() {
     udp=$(echo "$lsof_out" | grep -c "UDP" 2>/dev/null || true)
     peer_ips=$(echo "$lsof_out" | grep -v "LISTEN" | awk -F'>' '{print $2}' | awk -F: '{print $1}' | sort -u | grep -c "." 2>/dev/null || true)
 
-    echo "  Network: established=$tcp_est listen=$tcp_listen closing=$tcp_closing udp=$udp unique_peers=$peer_ips"
+    local total_peers=$((tcp_est + udp))
+    echo "  Network: tcp_est=$tcp_est tcp_listen=$tcp_listen tcp_closing=$tcp_closing udp(uTP)=$udp unique_ips=$peer_ips total_peers=$total_peers"
 }
 
 monitor_disk_io() {
-    # Check disk5 (WDBLACK) I/O
+    # Auto-detect WDBLACK physical disk for iostat
     if ! mount | grep -q WDBLACK; then
         echo "  Disk I/O: WDBLACK not mounted"
         return
     fi
 
+    # APFS: volume is on synthesized disk (disk5), physical disk is different (disk4)
+    # Find physical disk via: diskutil info disk5 -> "Part of Whole" or via diskutil list
+    local synth_disk phys_disk
+    synth_disk=$(diskutil info /Volumes/WDBLACK 2>/dev/null | awk '/Device Node/ {print $NF}' | sed 's|/dev/||;s/s[0-9]*$//')
+    if [[ -z "$synth_disk" ]]; then
+        echo "  Disk I/O: cannot determine disk for WDBLACK"
+        return
+    fi
+
+    # Get physical store from APFS container (e.g., "APFS Physical Store Disk:   disk4s2")
+    phys_disk=$(diskutil apfs list "$synth_disk" 2>/dev/null | awk '/APFS Physical Store Disk:/ {print $NF}' | sed 's/s[0-9]*$//' | head -1)
+    if [[ -z "$phys_disk" ]]; then
+        # Fallback: try the synthesized disk itself
+        phys_disk="$synth_disk"
+    fi
+
     local io_out
-    io_out=$(iostat -d -c 1 -n 1 disk5 2>/dev/null | tail -1)
+    io_out=$(iostat -d -c 2 -w 1 "$phys_disk" 2>/dev/null | tail -1)
     if [[ -n "$io_out" ]]; then
-        local kb_read kb_write
-        kb_read=$(echo "$io_out" | awk '{print $1}')
-        kb_write=$(echo "$io_out" | awk '{print $2}')
-        echo "  Disk I/O: disk5 read=${kb_read}KB/s write=${kb_write}KB/s"
+        local kbt tps mbs
+        kbt=$(echo "$io_out" | awk '{print $1}')
+        tps=$(echo "$io_out" | awk '{print $2}')
+        mbs=$(echo "$io_out" | awk '{print $3}')
+        echo "  Disk I/O: $phys_disk KB/t=$kbt tps=$tps MB/s=$mbs"
     else
-        echo "  Disk I/O: iostat unavailable for disk5"
+        echo "  Disk I/O: iostat unavailable for $phys_disk"
     fi
 }
 
@@ -196,30 +214,14 @@ while true; do
                 continue
             fi
 
-            # Check if process is in a terminating state (T = stopped, Z = zombie)
-            local proc_stat
-            proc_stat=$(ps -p "$pid" -o stat= 2>/dev/null | head -1)
-
-            # Detect quit: check if the app is still in the process list but
-            # is sending termination signals. We detect this by watching for
-            # the process to stop accepting connections or state changes.
-            # A more reliable check: see if Transmission's main window is gone
-            local has_window
-            has_window=$(osascript -e 'tell application "System Events" to count windows of process "Transmission"' 2>/dev/null || echo "error")
-            if [[ "$has_window" == "0" || "$has_window" == "error" ]] && [[ -n "$pid" ]]; then
-                # Windows gone but process still running = quitting
-                # But only if it was running before (avoid false positive on startup)
-                if [[ $STALL_COUNT -gt 0 ]] || [[ "$has_window" == "0" ]]; then
-                    # Double check — is the app actually quitting?
-                    local app_running
-                    app_running=$(osascript -e 'tell application "System Events" to (name of processes) contains "Transmission"' 2>/dev/null || echo "true")
-                    if [[ "$app_running" == "false" ]] && [[ -n "$pid" ]]; then
-                        transition_state "QUITTING"
-                        QUIT_START=$SECONDS
-                        SPINDUMP_TAKEN=0
-                        local_interval="$QUIT_POLL_INTERVAL"
-                    fi
-                fi
+            # Detect quit: process exists but no longer in GUI process list
+            # This is more reliable than counting windows (which can be 0 during minimization)
+            in_gui=$(osascript -e 'tell application "System Events" to (name of processes) contains "Transmission"' 2>/dev/null || echo "true")
+            if [[ "$in_gui" == "false" ]] && [[ -n "$pid" ]]; then
+                transition_state "QUITTING"
+                QUIT_START=$SECONDS
+                SPINDUMP_TAKEN=0
+                local_interval="$QUIT_POLL_INTERVAL"
             fi
 
             log_section "Monitor $(ts)"
@@ -227,9 +229,11 @@ while true; do
             monitor_network "$pid" | tee -a "$LOG"
             monitor_disk_io | tee -a "$LOG"
 
-            # Extract peer count for stall detection
-            local peers
-            peers=$(lsof -i -n -P -p "$pid" 2>/dev/null | grep -c "ESTABLISHED" || true)
+            # Extract peer count for stall detection (TCP + UDP, since uTP uses UDP)
+            lsof_data=$(lsof -a -i -n -P -p "$pid" 2>/dev/null || true)
+            peers_tcp=$(echo "$lsof_data" | grep -c "ESTABLISHED" || true)
+            peers_udp=$(echo "$lsof_data" | grep -c "UDP" || true)
+            peers=$((peers_tcp + peers_udp))
             detect_stall "$peers"
             echo "" | tee -a "$LOG"
             ;;
@@ -239,14 +243,14 @@ while true; do
             pid=$(get_pid)
 
             if [[ -z "$pid" ]]; then
-                local elapsed=$((SECONDS - QUIT_START))
+                elapsed=$((SECONDS - QUIT_START))
                 transition_state "EXITED"
                 log "Transmission exited after ${elapsed}s quit time"
                 transition_state "WAITING"
                 continue
             fi
 
-            local elapsed=$((SECONDS - QUIT_START))
+            elapsed=$((SECONDS - QUIT_START))
             log "QUITTING: ${elapsed}s elapsed (pid=$pid)"
             monitor_process "$pid" | tee -a "$LOG"
             monitor_network "$pid" | tee -a "$LOG"
@@ -263,13 +267,13 @@ while true; do
             pid=$(get_pid)
 
             if [[ -z "$pid" ]]; then
-                local elapsed=$((SECONDS - QUIT_START))
+                elapsed=$((SECONDS - QUIT_START))
                 log "Transmission finally exited after ${elapsed}s (was HUNG)"
                 transition_state "WAITING"
                 continue
             fi
 
-            local elapsed=$((SECONDS - QUIT_START))
+            elapsed=$((SECONDS - QUIT_START))
             log "HUNG: ${elapsed}s (pid=$pid) — consider: kill $pid or kill -9 $pid"
             monitor_process "$pid" | tee -a "$LOG"
 

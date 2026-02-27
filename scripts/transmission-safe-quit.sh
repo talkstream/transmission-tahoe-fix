@@ -27,42 +27,75 @@ if [[ -z "$PID" ]]; then
 fi
 log "Transmission is running (pid=$PID)"
 
-# Step 1: Pause all torrents via AppleScript
-log "Pausing all torrents..."
-osascript -e '
+# Step 1: Pause all torrents via AppleScript (with 5s timeout)
+log "Pausing all torrents (5s timeout)..."
+timeout 5 osascript -e '
 tell application "Transmission"
     pause every torrent
 end tell
 ' 2>/dev/null
+pause_rc=$?
 
-if [[ $? -eq 0 ]]; then
+if [[ $pause_rc -eq 0 ]]; then
     log_ok "Torrents paused"
+elif [[ $pause_rc -eq 124 ]]; then
+    log_warn "Pause timed out (Transmission is hung) — skipping drain, going to SIGTERM"
+    PID=$(pgrep -x Transmission 2>/dev/null | head -1)
+    if [[ -n "$PID" ]]; then
+        log_warn "Sending SIGTERM (pid=$PID)..."
+        kill "$PID" 2>/dev/null
+        sleep 3
+        if ! pgrep -x Transmission >/dev/null 2>&1; then
+            log_ok "Transmission exited after SIGTERM"
+            exit 0
+        fi
+        log_fail "SIGTERM failed. Sending SIGKILL..."
+        kill -9 "$PID" 2>/dev/null
+        sleep 2
+        if ! pgrep -x Transmission >/dev/null 2>&1; then
+            log_warn "Transmission killed with SIGKILL"
+            exit 0
+        else
+            log_fail "Process $PID is unkillable (stuck in kernel I/O)"
+            exit 1
+        fi
+    fi
+    exit 0
 else
-    log_warn "Could not pause torrents (AppleScript failed)"
+    log_warn "Could not pause torrents (AppleScript failed, rc=$pause_rc)"
 fi
 
 # Step 2: Wait for connections to drain
 log "Waiting ${DRAIN_WAIT}s for connections to drain..."
 for i in $(seq 1 "$DRAIN_WAIT"); do
-    conns=$(lsof -i -n -P -p "$PID" 2>/dev/null | grep -c "ESTABLISHED" || true)
+    local_lsof=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
+    tcp_conns=$(echo "$local_lsof" | grep -c "ESTABLISHED" || true)
+    udp_conns=$(echo "$local_lsof" | grep -c "UDP" || true)
+    conns=$((tcp_conns + udp_conns))
     if [[ "$conns" -eq 0 ]]; then
         log_ok "All connections drained after ${i}s"
         break
     fi
-    printf "\r  [$(ts)] Connections remaining: $conns (${i}/${DRAIN_WAIT}s)"
+    printf "\r  [$(ts)] Connections remaining: $conns (tcp=$tcp_conns udp=$udp_conns) (${i}/${DRAIN_WAIT}s)"
     sleep 1
 done
 echo ""
 
 # Check remaining connections
-conns=$(lsof -i -n -P -p "$PID" 2>/dev/null | grep -c "ESTABLISHED" || true)
+local_lsof=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
+tcp_conns=$(echo "$local_lsof" | grep -c "ESTABLISHED" || true)
+udp_conns=$(echo "$local_lsof" | grep -c "UDP" || true)
+conns=$((tcp_conns + udp_conns))
 if [[ "$conns" -gt 0 ]]; then
-    log_warn "$conns connections still open after drain"
+    log_warn "$conns connections still open after drain (tcp=$tcp_conns, udp=$udp_conns)"
 fi
 
-# Step 3: Send quit
+# Step 3: Send quit (with 5s timeout, then fall through to SIGTERM)
 log "Sending quit to Transmission..."
-osascript -e 'tell application "Transmission" to quit' 2>/dev/null
+timeout 5 osascript -e 'tell application "Transmission" to quit' 2>/dev/null
+if [[ $? -eq 124 ]]; then
+    log_warn "Quit AppleScript timed out — will try SIGTERM"
+fi
 
 # Step 4: Wait for clean exit
 log "Waiting up to ${QUIT_TIMEOUT}s for clean exit..."

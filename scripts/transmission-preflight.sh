@@ -66,8 +66,9 @@ fi
 echo ""
 
 echo "--- Phase 1.3: Disable App Nap for Transmission ---"
-defaults write org.m0k.transmission NSAppSleepDisabled -bool YES
-val=$(defaults read org.m0k.transmission NSAppSleepDisabled 2>/dev/null)
+REAL_USER="${SUDO_USER:-$USER}"
+sudo -u "$REAL_USER" defaults write org.m0k.transmission NSAppSleepDisabled -bool YES
+val=$(sudo -u "$REAL_USER" defaults read org.m0k.transmission NSAppSleepDisabled 2>/dev/null)
 if [[ "$val" == "1" ]]; then
     log_ok "App Nap disabled for Transmission"
 else
@@ -77,10 +78,10 @@ fi
 echo ""
 
 echo "--- Phase 1.4: Reduce peer limits ---"
-defaults write org.m0k.transmission PeersTorrent -int 60
-defaults write org.m0k.transmission PeersTotal -int 200
-pt=$(defaults read org.m0k.transmission PeersTorrent 2>/dev/null)
-pp=$(defaults read org.m0k.transmission PeersTotal 2>/dev/null)
+sudo -u "$REAL_USER" defaults write org.m0k.transmission PeersTorrent -int 60
+sudo -u "$REAL_USER" defaults write org.m0k.transmission PeersTotal -int 200
+pt=$(sudo -u "$REAL_USER" defaults read org.m0k.transmission PeersTorrent 2>/dev/null)
+pp=$(sudo -u "$REAL_USER" defaults read org.m0k.transmission PeersTotal 2>/dev/null)
 if [[ "$pt" == "60" && "$pp" == "200" ]]; then
     log_ok "Peer limits: per-torrent=60 (was 120), total=200 (was 400)"
 else

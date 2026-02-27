@@ -7,6 +7,8 @@ Fixes for Transmission 4.1.1 on macOS Tahoe 26.x (also applies to Sequoia 15.x).
 ### 1. Torrents stall / no download speed
 **Root cause:** macOS Tahoe enables ECN (`net.inet.tcp.ecn_initiate_out=1`) by default. Many BitTorrent peers, NAT routers, and middleboxes drop or ignore ECN-marked TCP SYN packets, causing connections to time out or cycle between brief activity and stalls.
 
+Additionally, uTP (UDP-based transport) connections in Transmission 4.1.1 die after ~2 minutes even with ECN disabled — disabling uTP, DHT, and UPnP/NAT-PMP stabilizes peer connections.
+
 **Transmission issues:** [#8305](https://github.com/transmission/transmission/issues/8305), [#8308](https://github.com/transmission/transmission/issues/8308)
 
 ### 2. Hang on quit (deadlock)
@@ -65,6 +67,9 @@ Replaces `closed_future.wait()` with `closed_future.wait_for(timeout + 5s)` in `
 | Disable App Nap | `NSAppSleepDisabled` | not set | YES | Yes |
 | Reduce peers | `PeersTorrent`/`PeersTotal` | 120/400 | 60/200 | Yes |
 | Reduce TCP connect timeout | `net.inet.tcp.keepinit` | 75000ms | 10000ms | No (reboot resets) |
+| Disable uTP | `UTPGlobal` | YES | NO | Yes |
+| Disable DHT | `DHTGlobal` | YES | NO | Yes |
+| Disable UPnP/NAT-PMP | `NatTraversal` | YES | NO | Yes |
 
 ## Environment
 
