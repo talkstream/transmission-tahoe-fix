@@ -26,27 +26,28 @@ Ref: https://github.com/transmission/transmission/issues/7784
 Ref: https://github.com/transmission/transmission/issues/4759
 Ref: https://github.com/transmission/transmission/issues/6654
 ---
- libtransmission/session.cc | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletion(-)
+ libtransmission/session.cc | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/libtransmission/session.cc b/libtransmission/session.cc
-index abcdef1..1234567 100644
+index 663de3a647d..0c599e973d6 100644
 --- a/libtransmission/session.cc
 +++ b/libtransmission/session.cc
-@@ -1465,6 +1465,8 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
- {
+@@ -1467,6 +1467,8 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
      TR_ASSERT(session != nullptr);
      TR_ASSERT(!session->am_in_session_thread());
-+
-+    using namespace std::chrono_literals;
 
++    using namespace std::chrono_literals;
++
      tr_logAddInfo(
          fmt::format(fmt::runtime(_("Transmission version {version} shutting down")), fmt::arg("version", LONG_VERSION_STRING)));
-@@ -1476,7 +1478,15 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+
+@@ -1476,7 +1478,16 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+         std::chrono::milliseconds{ static_cast<int64_t>(timeout_secs * 1000.0) };
      session->run_in_session_thread([&closed_promise, deadline, session]()
                                     { session->closeImplPart1(&closed_promise, deadline); });
-
 -    closed_future.wait();
++
 +    // Use wait_for() instead of wait() to prevent the main thread from
 +    // blocking indefinitely when the session thread is stuck in a kernel
 +    // call (e.g., connect() on macOS with ECN-incompatible peers or
