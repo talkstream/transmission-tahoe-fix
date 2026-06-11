@@ -1,4 +1,4 @@
-From 5071d770152c9158573a6cff5d1fbb00fe8c72b4 Mon Sep 17 00:00:00 2001
+From 72a14e28495a9243f1804ec08ce2df4ce3a1d6b1 Mon Sep 17 00:00:00 2001
 From: Arseniy Kamyshev <31889632+talkstream@users.noreply.github.com>
 Date: Fri, 27 Feb 2026 22:30:59 +0700
 Subject: [PATCH] fix: add timeout to session shutdown to prevent deadlock on
@@ -40,10 +40,10 @@ Ref: https://github.com/transmission/transmission/issues/6654
  1 file changed, 28 insertions(+), 5 deletions(-)
 
 diff --git a/libtransmission/session.cc b/libtransmission/session.cc
-index 663de3a..90d7a7a 100644
+index 71db4dc..7201029 100644
 --- a/libtransmission/session.cc
 +++ b/libtransmission/session.cc
-@@ -1467,16 +1467,39 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+@@ -1479,16 +1479,39 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
      TR_ASSERT(session != nullptr);
      TR_ASSERT(!session->am_in_session_thread());
  
