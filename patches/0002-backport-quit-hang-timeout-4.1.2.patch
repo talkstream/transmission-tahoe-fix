@@ -1,5 +1,5 @@
 From f94a70283ef8164877645628d7c39684827454a5 Mon Sep 17 00:00:00 2001
-From: nafigator <nafigator@users.noreply.github.com>
+From: Arseniy Kamyshev <31889632+talkstream@users.noreply.github.com>
 Date: Thu, 11 Jun 2026 22:08:44 +0700
 Subject: [PATCH] fix: add timeout to session shutdown to prevent deadlock on
  quit (4.1.2 backport)
