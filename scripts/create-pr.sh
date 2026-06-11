@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
-# Create the PR on transmission/transmission from talkstream:fix/quit-hang-timeout
-# Run when GitHub API is reachable: bash scripts/create-pr.sh
+# HISTORICAL: this script already served its purpose — the PR exists as
+# https://github.com/transmission/transmission/pull/8632
+# Kept for reference. It refuses to run if the PR is already open.
+# Usage: bash scripts/create-pr.sh
 
 set -euo pipefail
+
+existing=$(gh pr list --repo transmission/transmission \
+    --head talkstream:fix/quit-hang-timeout --state all --json number --jq '.[0].number' 2>/dev/null || true)
+if [[ -n "$existing" ]]; then
+    echo "PR already exists: https://github.com/transmission/transmission/pull/$existing — nothing to do."
+    exit 0
+fi
 
 echo "Creating PR on transmission/transmission..."
 

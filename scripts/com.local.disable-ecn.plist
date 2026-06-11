@@ -4,20 +4,25 @@
 <dict>
     <key>Label</key>
     <string>com.local.disable-ecn</string>
+    <!-- Set both ECN sysctls, then read them back so the log shows the
+         values that were actually applied. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/sbin/sysctl</string>
-        <string>-w</string>
-        <string>net.inet.tcp.ecn_initiate_out=0</string>
-        <string>net.inet.tcp.ecn=0</string>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>/usr/sbin/sysctl net.inet.tcp.ecn_initiate_out=0 net.inet.tcp.ecn=0; echo "applied:"; /usr/sbin/sysctl net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <!-- Deprecated but still honored; kept so launchd does not respawn the
+         one-shot job. -->
     <key>LaunchOnlyOnce</key>
     <true/>
+    <!-- /var/log is root-owned (not world-writable like /tmp), so the log
+         files cannot be squatted or hijacked by other users. -->
     <key>StandardErrorPath</key>
-    <string>/tmp/disable-ecn.err</string>
+    <string>/var/log/disable-ecn.err</string>
     <key>StandardOutPath</key>
-    <string>/tmp/disable-ecn.log</string>
+    <string>/var/log/disable-ecn.log</string>
 </dict>
 </plist>

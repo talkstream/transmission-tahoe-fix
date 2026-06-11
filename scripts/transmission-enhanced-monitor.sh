@@ -1,32 +1,56 @@
 #!/usr/bin/env bash
-# Enhanced Transmission monitor with quit-detection and auto-spindump
-# Usage: sudo bash /tmp/transmission-enhanced-monitor.sh [interval_seconds]
-# Log: /tmp/transmission-enhanced-monitor.log
-# Spindumps: /tmp/transmission-samples/
+# Enhanced Transmission monitor with quit-hang detection and auto-spindump
+# Usage: sudo bash scripts/transmission-enhanced-monitor.sh [interval_seconds]
+#   (sudo recommended: spindump needs root; GUI quit detection is delegated
+#    back to the invoking user via `launchctl asuser`)
+# Optional env: TORRENT_VOLUME=<VolumeName> — enable disk I/O stats for it.
+# Log and spindumps: $TMPDIR/transmission-samples-<uid>/ (mode 700)
+#
+# NOTE: this script intentionally uses `set -uo pipefail` WITHOUT -e:
+# non-zero exits from pgrep/lsof/osascript are expected states the monitoring
+# loop must survive, not fatal errors.
 
 set -uo pipefail
+umask 077
 
 INTERVAL="${1:-3}"
-LOG="/tmp/transmission-enhanced-monitor.log"
-SAMPLES_DIR="/tmp/transmission-samples"
+if ! [[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Usage: $0 [interval_seconds] — positive integer expected, got: '$INTERVAL'" >&2
+    exit 2
+fi
+
 PROC_NAME="Transmission"
 STALL_THRESHOLD=5         # intervals without peers before stall alert
 QUIT_HANG_THRESHOLD=15    # seconds in QUITTING before HUNG alert
 QUIT_POLL_INTERVAL=1      # poll interval during quit phase
 
+# Private per-user work dir: avoids root/user ownership clashes and /tmp
+# squatting (refuse symlinks and dirs owned by someone else).
+SAMPLES_DIR="${TMPDIR:-/tmp}/transmission-samples-$(id -u)"
+# umask 077 above makes the dir 0700 at creation time
+mkdir -p "$SAMPLES_DIR" 2>/dev/null
+if [[ -L "$SAMPLES_DIR" || ! -d "$SAMPLES_DIR" || ! -O "$SAMPLES_DIR" ]]; then
+    echo "Refusing to use unsafe samples dir: $SAMPLES_DIR" >&2
+    exit 1
+fi
+chmod 700 "$SAMPLES_DIR"
+LOG="$SAMPLES_DIR/monitor.log"
+
 # State machine
 STATE="WAITING"           # WAITING -> RUNNING -> QUITTING -> HUNG/EXITED
 STALL_COUNT=0
 QUIT_START=0
+QUIT_PID=""
 SPINDUMP_TAKEN=0
+LAST_DUMP_ELAPSED=0
 PREV_STATE=""
-
-mkdir -p "$SAMPLES_DIR"
+GUI_DEGRADED_WARNED=0
 
 ts() { date "+%Y-%m-%d %H:%M:%S"; }
 
 log() {
-    local msg="[$(ts)] $1"
+    local msg
+    msg="[$(ts)] $1"
     echo "$msg" | tee -a "$LOG"
 }
 
@@ -36,6 +60,23 @@ log_section() {
 
 get_pid() {
     pgrep -x "$PROC_NAME" 2>/dev/null | head -1
+}
+
+# Run osascript as the GUI user even when the monitor runs under sudo
+# (System Events rejects connections from root).
+gui_osascript() {
+    local gui_user="${SUDO_USER:-}"
+    if [[ $EUID -eq 0 && -n "$gui_user" && "$gui_user" != "root" ]]; then
+        launchctl asuser "$(id -u "$gui_user")" sudo -u "$gui_user" osascript "$@" 2>/dev/null
+    else
+        osascript "$@" 2>/dev/null
+    fi
+}
+
+# Connected UDP sockets show 'local->remote' in lsof output; listeners show
+# '*:*' or no arrow at all — count only real peer connections.
+count_udp_peers() {
+    echo "$1" | grep 'UDP' | grep -- '->' | grep -vc -- '->\*:\*' || true
 }
 
 monitor_process() {
@@ -74,39 +115,39 @@ monitor_network() {
         return
     fi
 
-    # Count TCP states from lsof
-    local tcp_est=0 tcp_listen=0 tcp_closing=0 udp=0 peer_ips=0
-
-    local lsof_out
+    local lsof_out tcp_est tcp_listen tcp_closing udp_peers udp_total peer_ips
     lsof_out=$(lsof -a -i -n -P -p "$pid" 2>/dev/null)
 
-    tcp_est=$(echo "$lsof_out" | grep -c "ESTABLISHED" 2>/dev/null || true)
-    tcp_listen=$(echo "$lsof_out" | grep -c "LISTEN" 2>/dev/null || true)
-    tcp_closing=$(echo "$lsof_out" | grep -cE "CLOSE_WAIT|TIME_WAIT|FIN_WAIT" 2>/dev/null || true)
-    udp=$(echo "$lsof_out" | grep -c "UDP" 2>/dev/null || true)
-    peer_ips=$(echo "$lsof_out" | grep -v "LISTEN" | awk -F'>' '{print $2}' | awk -F: '{print $1}' | sort -u | grep -c "." 2>/dev/null || true)
+    tcp_est=$(echo "$lsof_out" | grep -c "ESTABLISHED" || true)
+    tcp_listen=$(echo "$lsof_out" | grep -c "LISTEN" || true)
+    tcp_closing=$(echo "$lsof_out" | grep -cE "CLOSE_WAIT|TIME_WAIT|FIN_WAIT" || true)
+    udp_peers=$(count_udp_peers "$lsof_out")
+    udp_total=$(echo "$lsof_out" | grep -c "UDP" || true)
+    peer_ips=$(echo "$lsof_out" | grep -- '->' | sed 's/.*->//' | cut -d: -f1 | grep -v '^\*' | sort -u | grep -c . || true)
 
-    local total_peers=$((tcp_est + udp))
-    echo "  Network: tcp_est=$tcp_est tcp_listen=$tcp_listen tcp_closing=$tcp_closing udp(uTP)=$udp unique_ips=$peer_ips total_peers=$total_peers"
+    local total_peers=$((tcp_est + udp_peers))
+    echo "  Network: tcp_est=$tcp_est tcp_listen=$tcp_listen tcp_closing=$tcp_closing udp_peers=$udp_peers udp_total=$udp_total unique_ips=$peer_ips total_peers=$total_peers"
 }
 
 monitor_disk_io() {
-    # Auto-detect WDBLACK physical disk for iostat
-    if ! mount | grep -q WDBLACK; then
-        echo "  Disk I/O: WDBLACK not mounted"
+    # Per-volume stats are opt-in: set TORRENT_VOLUME to your download volume.
+    if [[ -z "${TORRENT_VOLUME:-}" ]]; then
+        return
+    fi
+    if ! mount | grep -q "/Volumes/${TORRENT_VOLUME}"; then
+        echo "  Disk I/O: ${TORRENT_VOLUME} not mounted"
         return
     fi
 
-    # APFS: volume is on synthesized disk (disk5), physical disk is different (disk4)
-    # Find physical disk via: diskutil info disk5 -> "Part of Whole" or via diskutil list
+    # APFS: the volume lives on a synthesized disk; iostat needs the physical
+    # store (find it via `diskutil apfs list`).
     local synth_disk phys_disk
-    synth_disk=$(diskutil info /Volumes/WDBLACK 2>/dev/null | awk '/Device Node/ {print $NF}' | sed 's|/dev/||;s/s[0-9]*$//')
+    synth_disk=$(diskutil info "/Volumes/${TORRENT_VOLUME}" 2>/dev/null | awk '/Device Node/ {print $NF}' | sed 's|/dev/||;s/s[0-9]*$//')
     if [[ -z "$synth_disk" ]]; then
-        echo "  Disk I/O: cannot determine disk for WDBLACK"
+        echo "  Disk I/O: cannot determine disk for ${TORRENT_VOLUME}"
         return
     fi
 
-    # Get physical store from APFS container (e.g., "APFS Physical Store Disk:   disk4s2")
     phys_disk=$(diskutil apfs list "$synth_disk" 2>/dev/null | awk '/APFS Physical Store Disk:/ {print $NF}' | sed 's/s[0-9]*$//' | head -1)
     if [[ -z "$phys_disk" ]]; then
         # Fallback: try the synthesized disk itself
@@ -129,7 +170,7 @@ monitor_disk_io() {
 detect_stall() {
     local peers="$1"
     if [[ "$peers" -eq 0 ]]; then
-        ((STALL_COUNT++))
+        STALL_COUNT=$((STALL_COUNT + 1))
         if [[ $STALL_COUNT -ge $STALL_THRESHOLD ]]; then
             log "  *** STALL ALERT: 0 peers for $((STALL_COUNT * INTERVAL))s ***"
         fi
@@ -146,13 +187,15 @@ auto_spindump() {
     if [[ $SPINDUMP_TAKEN -eq 1 ]]; then
         return
     fi
-    local dump_file="$SAMPLES_DIR/transmission-hang-$(date +%Y%m%d-%H%M%S).txt"
+    # Unpredictable suffix: the dir is private (0700), this is defense in depth
+    local dump_file
+    dump_file="$SAMPLES_DIR/transmission-hang-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM.txt"
     log "  Capturing spindump -> $dump_file"
-    if spindump "$pid" 3 -file "$dump_file" 2>/dev/null; then
+    # spindump writes via -o (needs root); sample uses -file (works without root)
+    if spindump "$pid" 3 -o "$dump_file" 2>/dev/null; then
         log "  Spindump saved: $dump_file"
     else
-        # Fallback to sample
-        log "  spindump failed, trying sample..."
+        log "  spindump failed (needs root?), trying sample..."
         sample "$pid" 3 -file "$dump_file" 2>/dev/null || true
     fi
     SPINDUMP_TAKEN=1
@@ -175,6 +218,11 @@ log "  Stall threshold: $((STALL_THRESHOLD * INTERVAL))s"
 log "  Quit hang threshold: ${QUIT_HANG_THRESHOLD}s"
 log "  Log: $LOG"
 log "  Spindumps: $SAMPLES_DIR"
+if [[ -z "${TORRENT_VOLUME:-}" ]]; then
+    log "  Disk I/O stats: disabled (set TORRENT_VOLUME=<VolumeName> to enable)"
+else
+    log "  Disk I/O stats: /Volumes/${TORRENT_VOLUME}"
+fi
 log "=========================================="
 echo ""
 echo "Press Ctrl+C to stop monitoring."
@@ -196,6 +244,7 @@ while true; do
                 transition_state "RUNNING"
                 STALL_COUNT=0
                 SPINDUMP_TAKEN=0
+                QUIT_PID=""
             else
                 # Quiet waiting, log every 10th interval
                 if (( SECONDS % (INTERVAL * 10) < INTERVAL )); then
@@ -214,12 +263,22 @@ while true; do
                 continue
             fi
 
-            # Detect quit: process exists but no longer in GUI process list
-            # This is more reliable than counting windows (which can be 0 during minimization)
-            in_gui=$(osascript -e 'tell application "System Events" to (name of processes) contains "Transmission"' 2>/dev/null || echo "true")
+            # Detect quit: process exists but no longer in GUI process list.
+            # Empty output = osascript unavailable (e.g. headless session):
+            # warn once and keep treating the app as present.
+            in_gui=$(gui_osascript -e 'tell application "System Events" to (name of processes) contains "Transmission"') || in_gui=""
+            if [[ -z "$in_gui" ]]; then
+                if [[ $GUI_DEGRADED_WARNED -eq 0 ]]; then
+                    log "  [WARN] GUI quit detection unavailable (osascript failed) — QUITTING state will not be detected"
+                    GUI_DEGRADED_WARNED=1
+                fi
+                in_gui="true"
+            fi
             if [[ "$in_gui" == "false" ]] && [[ -n "$pid" ]]; then
                 transition_state "QUITTING"
                 QUIT_START=$SECONDS
+                QUIT_PID="$pid"
+                STALL_COUNT=0
                 SPINDUMP_TAKEN=0
                 local_interval="$QUIT_POLL_INTERVAL"
             fi
@@ -229,10 +288,11 @@ while true; do
             monitor_network "$pid" | tee -a "$LOG"
             monitor_disk_io | tee -a "$LOG"
 
-            # Extract peer count for stall detection (TCP + UDP, since uTP uses UDP)
+            # Peer count for stall detection: TCP ESTABLISHED + connected UDP
+            # (uTP) — listeners excluded, see count_udp_peers()
             lsof_data=$(lsof -a -i -n -P -p "$pid" 2>/dev/null || true)
             peers_tcp=$(echo "$lsof_data" | grep -c "ESTABLISHED" || true)
-            peers_udp=$(echo "$lsof_data" | grep -c "UDP" || true)
+            peers_udp=$(count_udp_peers "$lsof_data")
             peers=$((peers_tcp + peers_udp))
             detect_stall "$peers"
             echo "" | tee -a "$LOG"
@@ -250,6 +310,14 @@ while true; do
                 continue
             fi
 
+            # A different PID means the old process exited and a new instance
+            # started — do not attribute the new process to the old quit.
+            if [[ -n "$QUIT_PID" && "$pid" != "$QUIT_PID" ]]; then
+                log "Old process (pid=$QUIT_PID) gone; new instance detected (pid=$pid)"
+                transition_state "WAITING"
+                continue
+            fi
+
             elapsed=$((SECONDS - QUIT_START))
             log "QUITTING: ${elapsed}s elapsed (pid=$pid)"
             monitor_process "$pid" | tee -a "$LOG"
@@ -259,6 +327,7 @@ while true; do
                 transition_state "HUNG"
                 log "  *** HUNG ALERT: quit taking ${elapsed}s (threshold=${QUIT_HANG_THRESHOLD}s) ***"
                 auto_spindump "$pid"
+                LAST_DUMP_ELAPSED=$elapsed
             fi
             ;;
 
@@ -273,14 +342,21 @@ while true; do
                 continue
             fi
 
+            if [[ -n "$QUIT_PID" && "$pid" != "$QUIT_PID" ]]; then
+                log "Old process (pid=$QUIT_PID) gone; new instance detected (pid=$pid)"
+                transition_state "WAITING"
+                continue
+            fi
+
             elapsed=$((SECONDS - QUIT_START))
             log "HUNG: ${elapsed}s (pid=$pid) — consider: kill $pid or kill -9 $pid"
             monitor_process "$pid" | tee -a "$LOG"
 
-            # Take another spindump every 30s
-            if [[ $((elapsed % 30)) -lt $QUIT_POLL_INTERVAL ]] && [[ $SPINDUMP_TAKEN -eq 1 ]]; then
+            # Take a fresh spindump every 30s while hung
+            if [[ $((elapsed - LAST_DUMP_ELAPSED)) -ge 30 ]]; then
                 SPINDUMP_TAKEN=0
                 auto_spindump "$pid"
+                LAST_DUMP_ELAPSED=$elapsed
             fi
             ;;
     esac

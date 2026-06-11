@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Safe quit for Transmission — pauses torrents, drains connections, then quits
-# Usage: bash /tmp/transmission-safe-quit.sh
-# Falls back to kill -9 if quit hangs
+# Usage: bash scripts/transmission-safe-quit.sh
+# Escalation: AppleScript pause/quit -> SIGTERM -> SIGKILL
+#
+# NOTE: this script intentionally uses `set -uo pipefail` WITHOUT -e:
+# non-zero exits from pgrep/lsof/osascript are expected states the script
+# must handle, not fatal errors.
 
 set -uo pipefail
 
 DRAIN_WAIT=10       # seconds to wait after pausing for connections to drain
-QUIT_TIMEOUT=30     # seconds to wait for clean quit before kill -9
+QUIT_TIMEOUT=30     # seconds to wait for clean quit before escalating
+OSA_TIMEOUT=5       # seconds before declaring an AppleScript call hung
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -14,10 +19,48 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 ts() { date "+%H:%M:%S"; }
-log()      { printf "[$(ts)] %s\n" "$1"; }
-log_ok()   { printf "[$(ts)] ${GREEN}[OK]${NC}   %s\n" "$1"; }
-log_warn() { printf "[$(ts)] ${YELLOW}[WARN]${NC} %s\n" "$1"; }
-log_fail() { printf "[$(ts)] ${RED}[FAIL]${NC} %s\n" "$1"; }
+log()      { printf '[%s] %s\n' "$(ts)" "$1"; }
+log_ok()   { printf '[%s] %b[OK]%b   %s\n' "$(ts)" "$GREEN" "$NC" "$1"; }
+log_warn() { printf '[%s] %b[WARN]%b %s\n' "$(ts)" "$YELLOW" "$NC" "$1"; }
+log_fail() { printf '[%s] %b[FAIL]%b %s\n' "$(ts)" "$RED" "$NC" "$1"; }
+
+# macOS ships no `timeout` command — emulate it with a background watchdog.
+# Returns 124 if osascript had to be killed (i.e. Transmission is hung).
+osascript_with_timeout() {
+    local secs="$1"
+    shift
+    local osa_pid dog_pid rc=0
+    osascript "$@" 2>/dev/null &
+    osa_pid=$!
+    ( sleep "$secs" && kill "$osa_pid" 2>/dev/null ) &
+    dog_pid=$!
+    wait "$osa_pid" 2>/dev/null || rc=$?
+    kill "$dog_pid" 2>/dev/null
+    wait "$dog_pid" 2>/dev/null
+    # 143/137 = killed by the watchdog (TERM/KILL) -> map to timeout(1) rc
+    if [[ $rc -eq 143 || $rc -eq 137 ]]; then
+        return 124
+    fi
+    return "$rc"
+}
+
+# Send a signal to a PID only if it still belongs to Transmission —
+# guards against the PID being reused by an unrelated process.
+kill_transmission() {
+    local pid="$1" sig="$2" comm
+    comm=$(ps -p "$pid" -o comm= 2>/dev/null || true)
+    if [[ "$comm" == *Transmission* ]]; then
+        kill "-${sig}" "$pid" 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
+# Connected UDP sockets show 'local->remote' in lsof output; listeners show
+# '*:*' or no arrow at all — count only real peer connections.
+count_udp_peers() {
+    echo "$1" | grep 'UDP' | grep -- '->' | grep -vc -- '->\*:\*' || true
+}
 
 # Check if Transmission is running
 PID=$(pgrep -x Transmission 2>/dev/null | head -1)
@@ -27,13 +70,9 @@ if [[ -z "$PID" ]]; then
 fi
 log "Transmission is running (pid=$PID)"
 
-# Step 1: Pause all torrents via AppleScript (with 5s timeout)
-log "Pausing all torrents (5s timeout)..."
-timeout 5 osascript -e '
-tell application "Transmission"
-    pause every torrent
-end tell
-' 2>/dev/null
+# Step 1: Pause all torrents via AppleScript (with watchdog)
+log "Pausing all torrents (${OSA_TIMEOUT}s timeout)..."
+osascript_with_timeout "$OSA_TIMEOUT" -e 'tell application "Transmission" to pause every torrent'
 pause_rc=$?
 
 if [[ $pause_rc -eq 0 ]]; then
@@ -43,14 +82,14 @@ elif [[ $pause_rc -eq 124 ]]; then
     PID=$(pgrep -x Transmission 2>/dev/null | head -1)
     if [[ -n "$PID" ]]; then
         log_warn "Sending SIGTERM (pid=$PID)..."
-        kill "$PID" 2>/dev/null
+        kill_transmission "$PID" TERM
         sleep 3
         if ! pgrep -x Transmission >/dev/null 2>&1; then
             log_ok "Transmission exited after SIGTERM"
             exit 0
         fi
         log_fail "SIGTERM failed. Sending SIGKILL..."
-        kill -9 "$PID" 2>/dev/null
+        kill_transmission "$PID" KILL
         sleep 2
         if ! pgrep -x Transmission >/dev/null 2>&1; then
             log_warn "Transmission killed with SIGKILL"
@@ -68,31 +107,32 @@ fi
 # Step 2: Wait for connections to drain
 log "Waiting ${DRAIN_WAIT}s for connections to drain..."
 for i in $(seq 1 "$DRAIN_WAIT"); do
-    local_lsof=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
-    tcp_conns=$(echo "$local_lsof" | grep -c "ESTABLISHED" || true)
-    udp_conns=$(echo "$local_lsof" | grep -c "UDP" || true)
+    lsof_out=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
+    tcp_conns=$(echo "$lsof_out" | grep -c "ESTABLISHED" || true)
+    udp_conns=$(count_udp_peers "$lsof_out")
     conns=$((tcp_conns + udp_conns))
     if [[ "$conns" -eq 0 ]]; then
         log_ok "All connections drained after ${i}s"
         break
     fi
-    printf "\r  [$(ts)] Connections remaining: $conns (tcp=$tcp_conns udp=$udp_conns) (${i}/${DRAIN_WAIT}s)"
+    printf '\r  [%s] Connections remaining: %d (tcp=%d udp=%d) (%d/%ds)' \
+        "$(ts)" "$conns" "$tcp_conns" "$udp_conns" "$i" "$DRAIN_WAIT"
     sleep 1
 done
 echo ""
 
 # Check remaining connections
-local_lsof=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
-tcp_conns=$(echo "$local_lsof" | grep -c "ESTABLISHED" || true)
-udp_conns=$(echo "$local_lsof" | grep -c "UDP" || true)
+lsof_out=$(lsof -a -i -n -P -p "$PID" 2>/dev/null || true)
+tcp_conns=$(echo "$lsof_out" | grep -c "ESTABLISHED" || true)
+udp_conns=$(count_udp_peers "$lsof_out")
 conns=$((tcp_conns + udp_conns))
 if [[ "$conns" -gt 0 ]]; then
     log_warn "$conns connections still open after drain (tcp=$tcp_conns, udp=$udp_conns)"
 fi
 
-# Step 3: Send quit (with 5s timeout, then fall through to SIGTERM)
+# Step 3: Send quit (with watchdog, then fall through to SIGTERM)
 log "Sending quit to Transmission..."
-timeout 5 osascript -e 'tell application "Transmission" to quit' 2>/dev/null
+osascript_with_timeout "$OSA_TIMEOUT" -e 'tell application "Transmission" to quit'
 if [[ $? -eq 124 ]]; then
     log_warn "Quit AppleScript timed out — will try SIGTERM"
 fi
@@ -104,7 +144,7 @@ for i in $(seq 1 "$QUIT_TIMEOUT"); do
         log_ok "Transmission exited cleanly after ${i}s"
         exit 0
     fi
-    printf "\r  [$(ts)] Waiting... ${i}/${QUIT_TIMEOUT}s"
+    printf '\r  [%s] Waiting... %d/%ds' "$(ts)" "$i" "$QUIT_TIMEOUT"
     sleep 1
 done
 echo ""
@@ -113,7 +153,7 @@ echo ""
 PID=$(pgrep -x Transmission 2>/dev/null | head -1)
 if [[ -n "$PID" ]]; then
     log_warn "Clean quit timed out. Sending SIGTERM (pid=$PID)..."
-    kill "$PID" 2>/dev/null
+    kill_transmission "$PID" TERM
     sleep 3
 
     if ! pgrep -x Transmission >/dev/null 2>&1; then
@@ -126,7 +166,7 @@ fi
 PID=$(pgrep -x Transmission 2>/dev/null | head -1)
 if [[ -n "$PID" ]]; then
     log_fail "SIGTERM failed. Sending SIGKILL (pid=$PID)..."
-    kill -9 "$PID" 2>/dev/null
+    kill_transmission "$PID" KILL
     sleep 2
 
     if ! pgrep -x Transmission >/dev/null 2>&1; then
