@@ -125,7 +125,9 @@ monitor_network() {
     tcp_closing=$(echo "$lsof_out" | grep -cE "CLOSE_WAIT|TIME_WAIT|FIN_WAIT" || true)
     udp_peers=$(count_udp_peers "$lsof_out")
     udp_total=$(echo "$lsof_out" | grep -c "UDP" || true)
-    peer_ips=$(echo "$lsof_out" | grep -- '->' | sed 's/.*->//' | cut -d: -f1 | grep -v '^\*' | sort -u | grep -c . || true)
+    # Strip '-> ', the '(STATE)' suffix, then the trailing :port — keeps
+    # bracketed IPv6 addresses ([2001:db8::1]) intact, unlike cut -d:
+    peer_ips=$(echo "$lsof_out" | grep -- '->' | sed 's/.*->//; s/ .*//; s/:[0-9]*$//' | grep -v '^\*' | sort -u | grep -c . || true)
 
     local total_peers=$((tcp_est + udp_peers))
     echo "  Network: tcp_est=$tcp_est tcp_listen=$tcp_listen tcp_closing=$tcp_closing udp_peers=$udp_peers udp_total=$udp_total unique_ips=$peer_ips total_peers=$total_peers"

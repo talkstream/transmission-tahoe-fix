@@ -4,9 +4,10 @@ Fixes for Transmission 4.1.x on macOS Tahoe 26.x (also applies to Sequoia 15.x):
 
 ## Status (June 2026)
 
-- Latest stable Transmission **4.1.2** (2026-06-02) contains **no fix** for either issue: `tr_sessionClose()` still waits unconditionally, and nothing uTP/ECN-related shipped (verified against the [4.1.1…4.1.2 diff](https://github.com/transmission/transmission/compare/4.1.1...4.1.2)). The workarounds and patches here are still needed.
+- Latest stable Transmission **4.1.2** (2026-06-02) contains **no fix** for the quit hang (`tr_sessionClose()` still waits unconditionally) and nothing uTP/ECN-related (verified against the [4.1.1…4.1.2 diff](https://github.com/transmission/transmission/compare/4.1.1...4.1.2)). The workarounds and patches here are still needed.
+- 4.1.2 **does** ship the cherry-picked [#8745](https://github.com/transmission/transmission/pull/8745) (TCP segments ≥128 bytes), which closed [#8308](https://github.com/transmission/transmission/issues/8308) "no downloading on Mac" — a related but distinct connectivity bug. If you see stalls on ≤4.1.1, upgrade to 4.1.2 first; the fixes here address what remains.
 - Upstream fix for the quit hang: [PR #8632](https://github.com/transmission/transmission/pull/8632) — open, awaiting review (revised 2026-06-11; see [Code fix](#code-fix-patches)).
-- [#7642](https://github.com/transmission/transmission/issues/7642) (quit hang, labeled "pr welcome") — open. [#8305](https://github.com/transmission/transmission/issues/8305) (slow speeds on Mac) — open. [#8308](https://github.com/transmission/transmission/issues/8308) (no downloading on Mac) — closed by [#8745](https://github.com/transmission/transmission/pull/8745) (TCP segments ≥128 bytes, shipped in 4.1.1), which is related but distinct from the stalls addressed here.
+- [#7642](https://github.com/transmission/transmission/issues/7642) (quit hang, labeled "pr welcome") — open. [#8305](https://github.com/transmission/transmission/issues/8305) (slow speeds on Mac) — open.
 - Verified on macOS Tahoe 26.4 Beta 2 through 26.6.
 
 ## Problems
