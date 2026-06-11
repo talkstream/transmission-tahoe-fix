@@ -79,7 +79,7 @@ Both patches are compile-verified (`libtransmission` target, clang, macOS arm64)
 
 | Fix | Setting | Default | Fixed | Persistent |
 |-----|---------|---------|-------|-----------|
-| Disable ECN | `net.inet.tcp.ecn` | 1 | 0 | Via LaunchDaemon |
+| Disable ECN | `net.inet.tcp.ecn_initiate_out` + `net.inet.tcp.ecn` | 1 | 0 | Via LaunchDaemon |
 | Disable disk sleep | `pmset disksleep` | 10 | 0 | No (reboot resets) |
 | Disable App Nap | `NSAppSleepDisabled` | not set | YES | Yes |
 | Reduce peers | `PeersTorrent`/`PeersTotal` | 120/400 | 60/200 | Yes |

@@ -14,8 +14,10 @@ set -uo pipefail
 umask 077
 
 INTERVAL="${1:-3}"
-if ! [[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Usage: $0 [interval_seconds] — positive integer expected, got: '$INTERVAL'" >&2
+# 1..3600s: the 4-digit regex cap keeps the value safely inside bash
+# integer arithmetic before the numeric comparison
+if ! [[ "$INTERVAL" =~ ^[1-9][0-9]{0,3}$ ]] || (( INTERVAL > 3600 )); then
+    echo "Usage: $0 [interval_seconds] — integer 1..3600 expected, got: '$INTERVAL'" >&2
     exit 2
 fi
 
