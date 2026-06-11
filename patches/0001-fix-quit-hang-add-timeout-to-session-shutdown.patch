@@ -1,11 +1,14 @@
-From: nafigator <nafigator@users.noreply.github.com>
-Subject: [PATCH] fix: add timeout to session shutdown to prevent deadlock on quit
+From 5071d770152c9158573a6cff5d1fbb00fe8c72b4 Mon Sep 17 00:00:00 2001
+From: Arseniy Kamyshev <31889632+talkstream@users.noreply.github.com>
+Date: Fri, 27 Feb 2026 22:30:59 +0700
+Subject: [PATCH] fix: add timeout to session shutdown to prevent deadlock on
+ quit
 
 The main thread blocks indefinitely on `closed_future.wait()` in
 `tr_sessionClose()`. While a deadline is passed to the session thread's
 shutdown phases (closeImplPart1/Part2), if the session thread itself is
-stuck in a blocking kernel call — e.g., `connect()` on macOS when ECN
-is enabled and peers don't support it — the future is never fulfilled.
+stuck in a blocking kernel call -- e.g., `connect()` on macOS when ECN
+is enabled and peers don't support it -- the future is never fulfilled.
 
 This causes Transmission to hang on quit, sometimes requiring
 `kill -9` or even becoming unkillable when the thread is in
@@ -16,37 +19,53 @@ Observed on macOS Tahoe 26.x with Transmission 4.1.1 when:
 - ECN enabled (default in Tahoe) causing TCP connect hangs
 - Multiple peers with simultaneous connect() calls
 
-Fix: Replace `closed_future.wait()` with `closed_future.wait_for()`
+Fix: replace `closed_future.wait()` with `closed_future.wait_for()`
 using the caller's timeout plus a 5-second grace period. If the
-session thread doesn't complete within this window, log a warning
-and proceed with cleanup rather than hanging forever.
+session thread does not finish in time, log a warning and return
+WITHOUT freeing the session or the promise: the stuck session thread
+may still dereference both, so freeing them would be a use-after-free.
+They are intentionally leaked instead -- the process is exiting anyway.
+The promise is heap-allocated so it can outlive this function's stack
+frame on that path.
+
+The normal shutdown path is unchanged: wait_for() returns as soon as
+the promise is fulfilled, and both objects are freed as before.
 
 Fixes: https://github.com/transmission/transmission/issues/7642
 Ref: https://github.com/transmission/transmission/issues/7784
 Ref: https://github.com/transmission/transmission/issues/4759
 Ref: https://github.com/transmission/transmission/issues/6654
 ---
- libtransmission/session.cc | 13 ++++++++++++-
- 1 file changed, 12 insertions(+), 1 deletion(-)
+ libtransmission/session.cc | 33 ++++++++++++++++++++++++++++-----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
 
 diff --git a/libtransmission/session.cc b/libtransmission/session.cc
-index 663de3a647d..0c599e973d6 100644
+index 663de3a..90d7a7a 100644
 --- a/libtransmission/session.cc
 +++ b/libtransmission/session.cc
-@@ -1467,6 +1467,8 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+@@ -1467,16 +1467,39 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
      TR_ASSERT(session != nullptr);
      TR_ASSERT(!session->am_in_session_thread());
-
+ 
 +    using namespace std::chrono_literals;
 +
      tr_logAddInfo(
          fmt::format(fmt::runtime(_("Transmission version {version} shutting down")), fmt::arg("version", LONG_VERSION_STRING)));
-
-@@ -1476,7 +1478,16 @@ void tr_sessionClose(tr_session* session, double const timeout_secs)
+ 
+-    auto closed_promise = std::promise<void>{};
+-    auto closed_future = closed_promise.get_future();
++    // The promise lives on the heap: on the timeout path below, the session
++    // thread may still fulfil it later, so it must be able to outlive this
++    // function's stack frame.
++    auto closed_promise = std::make_unique<std::promise<void>>();
++    auto closed_future = closed_promise->get_future();
+     auto const deadline = std::chrono::steady_clock::now() +
          std::chrono::milliseconds{ static_cast<int64_t>(timeout_secs * 1000.0) };
-     session->run_in_session_thread([&closed_promise, deadline, session]()
-                                    { session->closeImplPart1(&closed_promise, deadline); });
+-    session->run_in_session_thread([&closed_promise, deadline, session]()
+-                                   { session->closeImplPart1(&closed_promise, deadline); });
 -    closed_future.wait();
++    session->run_in_session_thread([promise = closed_promise.get(), deadline, session]()
++                                   { session->closeImplPart1(promise, deadline); });
 +
 +    // Use wait_for() instead of wait() to prevent the main thread from
 +    // blocking indefinitely when the session thread is stuck in a kernel
@@ -55,8 +74,20 @@ index 663de3a647d..0c599e973d6 100644
 +    auto const wait_limit = std::chrono::milliseconds{ static_cast<int64_t>(timeout_secs * 1000.0) } + 5s;
 +    if (closed_future.wait_for(wait_limit) == std::future_status::timeout)
 +    {
-+        tr_logAddWarn(fmt::format("Session shutdown timed out after {:.0f}s; forcing cleanup", timeout_secs + 5.0));
++        // The session thread is still stuck in a blocking kernel call and may
++        // dereference `session` or fulfil the promise later. Freeing either
++        // one would be a use-after-free, so intentionally leak both: the
++        // process is exiting anyway.
++        tr_logAddWarn(
++            fmt::format(
++                fmt::runtime(_("Session shutdown timed out after {seconds} seconds; exiting without final cleanup")),
++                fmt::arg("seconds", timeout_secs + 5.0)));
++        [[maybe_unused]] auto* const leaked_promise = closed_promise.release();
++        return;
 +    }
-
+ 
      delete session;
  }
+-- 
+2.54.0
+
