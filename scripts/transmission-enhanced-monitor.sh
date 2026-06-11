@@ -39,7 +39,7 @@ chmod 700 "$SAMPLES_DIR"
 LOG="$SAMPLES_DIR/monitor.log"
 
 # State machine
-STATE="WAITING"           # WAITING -> RUNNING -> QUITTING -> HUNG/EXITED
+STATE="WAITING"           # WAITING -> RUNNING -> {QUITTING -> HUNG} -> EXITED -> WAITING (EXITED is transient)
 STALL_COUNT=0
 QUIT_START=0
 QUIT_PID=""
