@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Transmission preflight fixes for macOS Tahoe 26.x / 27.x (also Sequoia 15.x)
+# Transmission preflight fixes for macOS 27.x and Tahoe 26.x (the tested ones)
 # Applies: disable ECN, disable disk sleep, disable App Nap, reduce peer
 # limits, reduce TCP connect timeout, disable uTP/DHT/UPnP.
 # Usage: sudo bash scripts/transmission-preflight.sh
@@ -57,7 +57,7 @@ disable_ecn() {
 ERRORS=0
 
 echo "============================================"
-echo " Transmission Preflight — macOS Tahoe Fixes"
+echo " Transmission Preflight — macOS Fixes (26.x, 27.x)"
 echo "============================================"
 echo ""
 
@@ -148,7 +148,7 @@ fi
 echo ""
 
 echo "--- Phase 1.6: Disable uTP, DHT, and UPnP/NAT-PMP ---"
-# The most impactful stability fix on Tahoe: uTP (UDP) connections die after
+# The most impactful stability fix on 26.x: uTP (UDP) connections die after
 # ~2 minutes; DHT and UPnP add connection churn that aggravates the stalls.
 sudo -u "$REAL_USER" defaults write org.m0k.transmission UTPGlobal -bool NO
 sudo -u "$REAL_USER" defaults write org.m0k.transmission DHTGlobal -bool NO

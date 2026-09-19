@@ -1,6 +1,6 @@
-# Transmission Tahoe Fix
+# Transmission macOS Fix
 
-Shell scripts and patches fixing Transmission 4.1.x issues on macOS Tahoe 26.x.
+Shell scripts and patches fixing Transmission 4.1.x issues on macOS 27.x and Tahoe 26.x. The repo name keeps "tahoe" (existing links); the content tracks current macOS.
 
 ## Structure
 - `scripts/` — bash scripts (preflight, monitor, safe-quit, LaunchDaemon plist)

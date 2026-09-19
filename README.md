@@ -1,6 +1,6 @@
-# Transmission — macOS Tahoe Fixes
+# Transmission — macOS Fixes (26.x Tahoe · 27.x)
 
-Fixes for Transmission 4.1.x on macOS Tahoe 26.x and macOS 27.x (also applies to Sequoia 15.x): **torrent stalls** and **hang on quit**.
+Fixes for Transmission 4.1.x on macOS 27.x and Tahoe 26.x — the releases these were tested on: **torrent stalls** and **hang on quit**. Older kernels that expose only `net.inet.tcp.ecn_initiate_out` (Sequoia 15.x) are handled by the same code and covered by `scripts/selftest-ecn.sh`, but no such machine was tested. The repository name keeps "tahoe" for the sake of existing links — the fixes track current macOS.
 
 ## Status (September 2026)
 
@@ -18,7 +18,7 @@ Fixes for Transmission 4.1.x on macOS Tahoe 26.x and macOS 27.x (also applies to
 
 **Root cause (as established by local testing — see caveat below):** macOS ships with ECN enabled. In every xnu source cited above the knob defaults to a non-zero value (`tcp_ecn = 1`, `tcp_ecn_outbound = 2`); on 27.x neither a source nor a measurement is available here, since the LaunchDaemon sets the knob to `0` at boot — the fix assumes ECN is still on by default there. Some BitTorrent peers, NAT routers, and middleboxes drop or ignore ECN-marked TCP SYN packets, causing connections to time out or cycle between brief activity and stalls.
 
-Additionally, uTP (UDP-based transport) connections in Transmission 4.1.x die after ~2 minutes on Tahoe even with ECN disabled — disabling uTP, DHT, and UPnP/NAT-PMP is what decisively stabilizes peer connections.
+Additionally, uTP (UDP-based transport) connections in Transmission 4.1.x die after ~2 minutes on 26.x even with ECN disabled — disabling uTP, DHT, and UPnP/NAT-PMP is what decisively stabilizes peer connections.
 
 > **Caveat:** the ECN hypothesis is based on testing on one machine (disabling ECN measurably reduced stalls); it is not confirmed by Apple or Transmission upstream. The uTP/DHT/UPnP disabling (preflight Phase 1.6) was the most impactful fix in our testing.
 

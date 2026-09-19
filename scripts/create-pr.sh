@@ -30,7 +30,7 @@ When quitting Transmission on macOS, the main thread calls `tr_sessionClose()` w
 
 **Observed scenarios:**
 
-1. **macOS Tahoe/Sequoia with ECN enabled** (default `net.inet.tcp.ecn_initiate_out=1`): TCP `connect()` calls to peers that don't support ECN can block for 75+ seconds in the kernel (`lck_mtx_sleep` in `__connect`). Multiple simultaneous connections compound the issue.
+1. **macOS with ECN enabled** (`net.inet.tcp.ecn`; before macOS 27 the same setting was also reachable as `net.inet.tcp.ecn_initiate_out`, an oid 27 removed): TCP `connect()` calls to peers that don't support ECN can block for 75+ seconds in the kernel (`lck_mtx_sleep` in `__connect`). Multiple simultaneous connections compound the issue.
 2. **External USB/Thunderbolt drives**: Disk I/O operations can become uninterruptible when macOS puts external drives to sleep (`disksleep=10`), blocking the session thread in kernel I/O wait.
 3. **UPnP shutdown**: `UPNP_GetValidIGD()` performs a blocking HTTP request that can hang for 30+ seconds (ref #4759).
 
