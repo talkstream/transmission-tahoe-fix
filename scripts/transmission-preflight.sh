@@ -17,20 +17,18 @@ log_warn() { printf '%b[WARN]%b %s\n' "$YELLOW" "$NC" "$1"; }
 log_fail() { printf '%b[FAIL]%b %s\n' "$RED" "$NC" "$1"; }
 log_info() { printf '       %s\n' "$1"; }
 
-# Disable ECN on whichever sysctl knobs this kernel exposes. Three knob sets
-# are known (xnu tags are named because the xnu repo publishes no tag-to-macOS
-# mapping; the third is an observation on this machine):
-#   ecn_initiate_out + ecn_negotiate_in, no ecn — xnu-11215.1.10 source
-#   ecn_initiate_out + ecn, aliases of one variable — xnu-12377.1.9 source
-#   ecn only, ecn_initiate_out removed — observed on macOS 27.0 (26A428)
-# On success prints the knobs it set; on failure prints why (which knob, the
-# kernel's own message, or the value it read back) and returns 1.
+# Disable ECN on whichever sysctl knobs this kernel exposes (the three known
+# knob sets are in the README). On success prints the knobs it set; on failure
+# prints why (which knob, the kernel's own message, or the value it read back)
+# and returns 1.
 # Mirrors the command in com.local.disable-ecn.plist; selftest-ecn.sh runs both.
 disable_ecn() {
     local oid err val applied="" failed=""
     for oid in net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out; do
         sysctl -n "$oid" >/dev/null 2>&1 || continue
         # The kernel's own message already names the oid; do not repeat it.
+        # The fallback matters: a silent failure would leave $failed empty and
+        # be misreported below as "no knob exists". No stub case reaches it.
         if ! err=$(sysctl "$oid=0" 2>&1 >/dev/null); then
             failed="${failed:+$failed; }${err:-$oid: write failed}"
             continue

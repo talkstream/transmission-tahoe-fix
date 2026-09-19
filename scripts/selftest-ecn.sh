@@ -2,14 +2,9 @@
 # Self-test for the ECN-disable logic shared by com.local.disable-ecn.plist
 # and transmission-preflight.sh (Phase 1.1).
 #
-# The ECN sysctl knobs differ per kernel generation. Three sets are known —
-# xnu tags are named rather than macOS releases because the xnu repo publishes
-# no tag-to-release mapping; the third set is an observation, not source:
-#   ecn_initiate_out + ecn_negotiate_in, no ecn — xnu-11215.1.10 source
-#   ecn_initiate_out + ecn (aliases of one variable) — xnu-12377.1.9 source
-#   ecn only, ecn_initiate_out removed — seen on macOS 27.0 (26A428)
-# Only one kernel can run on the test machine, so `sysctl` is replaced by a
-# stub that emulates each knob set.
+# The ECN knobs differ per kernel (the three known sets are in the README; the
+# run_case labels below name them). Only one kernel can run on the test
+# machine, so `sysctl` is replaced by a stub that emulates each set.
 # MOCK-JUSTIFY: the kernel sysctl table is an OS boundary — no test can make a
 # running kernel expose or drop an oid, and writing the real knobs needs root.
 #
@@ -139,8 +134,9 @@ run_case() {
     printf '%s\n' "$@" | tr ' ' '\n' | sed 's/=/ /' > "$STATE"
     : > "$STATE.calls"
     rc=0
-    STUB_STATE="$STATE" STUB_READONLY="${STUB_READONLY:-0}" \
-        STUB_IGNORE_WRITES="${STUB_IGNORE_WRITES:-0}" PATH="$STUB_DIR:$PATH" \
+    # STUB_READONLY / STUB_IGNORE_WRITES reach the stub from the caller's own
+    # prefix assignment; the stub defaults both.
+    STUB_STATE="$STATE" PATH="$STUB_DIR:$PATH" \
         /bin/sh -c "$PLIST_CMD" >"$WORK/plist.out" 2>&1 || rc=$?
     check "plist    " "$label" "$rc" "$expect" "$WORK/plist.out"
 
@@ -148,8 +144,7 @@ run_case() {
     printf '%s\n' "$@" | tr ' ' '\n' | sed 's/=/ /' > "$STATE"
     : > "$STATE.calls"
     rc=0
-    STUB_STATE="$STATE" STUB_READONLY="${STUB_READONLY:-0}" \
-        STUB_IGNORE_WRITES="${STUB_IGNORE_WRITES:-0}" PATH="$STUB_DIR:$PATH" \
+    STUB_STATE="$STATE" PATH="$STUB_DIR:$PATH" \
         bash -c "set -euo pipefail; $PREFLIGHT_FN; disable_ecn" \
         >"$WORK/preflight.out" 2>&1 || rc=$?
     check "preflight" "$label" "$rc" "$expect" "$WORK/preflight.out"

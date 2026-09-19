@@ -4,14 +4,12 @@
 <dict>
     <key>Label</key>
     <string>com.local.disable-ecn</string>
-    <!-- The ECN knob differs per kernel: xnu-11215.1.10 has ecn_initiate_out
-         (and ecn_negotiate_in), xnu-12377.1.9 has ecn_initiate_out and ecn as
-         aliases, and macOS 27.0 has ecn only — ecn_initiate_out was removed.
-         Set every knob that exists, verify each one reads back 0, log
-         the final values, and succeed only if at least one knob was set and
-         none failed. Same logic as disable_ecn() in transmission-preflight.sh
-         (which also reports the reason on failure — the daemon leaves that to
-         the log); both are exercised by selftest-ecn.sh. -->
+    <!-- Knob sets per kernel: see the README. Set every knob that exists,
+         verify each one reads back 0, log the final values, and succeed only
+         if at least one knob was set and none failed. Same logic as
+         disable_ecn() in transmission-preflight.sh (which also reports the
+         reason on failure — the daemon leaves that to the log); both are
+         exercised by selftest-ecn.sh. -->
     <key>ProgramArguments</key>
     <array>
         <string>/bin/sh</string>
