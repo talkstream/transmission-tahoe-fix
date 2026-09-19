@@ -4,13 +4,19 @@
 <dict>
     <key>Label</key>
     <string>com.local.disable-ecn</string>
-    <!-- Set both ECN sysctls, then read them back so the log shows the
-         values that were actually applied. -->
+    <!-- The ECN knob differs per kernel: xnu-11215.1.10 has ecn_initiate_out
+         (and ecn_negotiate_in), xnu-12377.1.9 has ecn_initiate_out and ecn as
+         aliases, and macOS 27.0 has ecn only — ecn_initiate_out was removed.
+         Set every knob that exists, verify each one reads back 0, log
+         the final values, and succeed only if at least one knob was set and
+         none failed. Same logic as disable_ecn() in transmission-preflight.sh
+         (which also reports the reason on failure — the daemon leaves that to
+         the log); both are exercised by selftest-ecn.sh. -->
     <key>ProgramArguments</key>
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>/usr/sbin/sysctl net.inet.tcp.ecn_initiate_out=0 net.inet.tcp.ecn=0; echo "applied:"; /usr/sbin/sysctl net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn</string>
+        <string>ok=0; bad=0; for oid in net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out; do /usr/sbin/sysctl -n "$oid" &gt;/dev/null 2&gt;&amp;1 || continue; if /usr/sbin/sysctl "$oid=0" &amp;&amp; [ "$(/usr/sbin/sysctl -n "$oid")" = 0 ]; then ok=1; else bad=1; fi; done; echo "applied:"; /usr/sbin/sysctl net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out 2&gt;/dev/null; [ "$ok" = 1 ] &amp;&amp; [ "$bad" = 0 ]</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

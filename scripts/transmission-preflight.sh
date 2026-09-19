@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Transmission preflight fixes for macOS Tahoe 26.x
+# Transmission preflight fixes for macOS Tahoe 26.x / 27.x (also Sequoia 15.x)
 # Applies: disable ECN, disable disk sleep, disable App Nap, reduce peer
 # limits, reduce TCP connect timeout, disable uTP/DHT/UPnP.
 # Usage: sudo bash scripts/transmission-preflight.sh
@@ -16,6 +16,43 @@ log_ok()   { printf '%b[OK]%b   %s\n' "$GREEN" "$NC" "$1"; }
 log_warn() { printf '%b[WARN]%b %s\n' "$YELLOW" "$NC" "$1"; }
 log_fail() { printf '%b[FAIL]%b %s\n' "$RED" "$NC" "$1"; }
 log_info() { printf '       %s\n' "$1"; }
+
+# Disable ECN on whichever sysctl knobs this kernel exposes. Three knob sets
+# are known (xnu tags are named because the xnu repo publishes no tag-to-macOS
+# mapping; the third is an observation on this machine):
+#   ecn_initiate_out + ecn_negotiate_in, no ecn — xnu-11215.1.10 source
+#   ecn_initiate_out + ecn, aliases of one variable — xnu-12377.1.9 source
+#   ecn only, ecn_initiate_out removed — observed on macOS 27.0 (26A428)
+# On success prints the knobs it set; on failure prints why (which knob, the
+# kernel's own message, or the value it read back) and returns 1.
+# Mirrors the command in com.local.disable-ecn.plist; selftest-ecn.sh runs both.
+disable_ecn() {
+    local oid err val applied="" failed=""
+    for oid in net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out; do
+        sysctl -n "$oid" >/dev/null 2>&1 || continue
+        # The kernel's own message already names the oid; do not repeat it.
+        if ! err=$(sysctl "$oid=0" 2>&1 >/dev/null); then
+            failed="${failed:+$failed; }${err:-$oid: write failed}"
+            continue
+        fi
+        # Read back: a write can be accepted and still not take effect.
+        val=$(sysctl -n "$oid" 2>/dev/null)
+        if [[ "$val" == "0" ]]; then
+            applied="${applied:+$applied, }${oid#net.inet.tcp.}=0"
+        else
+            failed="${failed:+$failed; }${oid}: reads back ${val:-<empty>} after the write"
+        fi
+    done
+    if [[ -n "$failed" ]]; then
+        printf '%s' "$failed"
+        return 1
+    fi
+    if [[ -z "$applied" ]]; then
+        printf 'no net.inet.tcp.ecn / ecn_initiate_out knob exists on this kernel'
+        return 1
+    fi
+    printf '%s' "$applied"
+}
 
 ERRORS=0
 
@@ -48,19 +85,10 @@ if [[ -n "${TORRENT_VOLUME:-}" ]] && ! mount | grep -q "/Volumes/${TORRENT_VOLUM
 fi
 
 echo "--- Phase 1.1: Disable ECN (TCP stall fix) ---"
-if sysctl net.inet.tcp.ecn_initiate_out=0 >/dev/null 2>&1 && \
-   sysctl net.inet.tcp.ecn=0 >/dev/null 2>&1; then
-    # Verify
-    val_out=$(sysctl -n net.inet.tcp.ecn_initiate_out)
-    val_ecn=$(sysctl -n net.inet.tcp.ecn)
-    if [[ "$val_out" == "0" && "$val_ecn" == "0" ]]; then
-        log_ok "ECN disabled (ecn_initiate_out=0, ecn=0)"
-    else
-        log_fail "ECN values unexpected: ecn_initiate_out=$val_out, ecn=$val_ecn"
-        ERRORS=$((ERRORS + 1))
-    fi
+if ecn_status=$(disable_ecn); then
+    log_ok "ECN disabled ($ecn_status)"
 else
-    log_fail "Failed to set ECN sysctls"
+    log_fail "Failed to disable ECN — $ecn_status"
     ERRORS=$((ERRORS + 1))
 fi
 echo ""
